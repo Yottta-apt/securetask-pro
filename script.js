@@ -1,73 +1,206 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const newTaskInput = document.getElementById('new-task');
-    const addTaskBtn = document.getElementById('add-task-btn');
-    const taskList = document.getElementById('task-list');
+function main() {
+  const V = window.SecureVault;
+  const $ = (id) => document.getElementById(id);
+  const form = $('vault-form');
+  const passEl = $('passphrase');
+  const confEl = $('passphrase-confirm');
+  const noteEl = $('vault-note');
+  const statusEl = $('vault-status');
+  const submitBtn = $('unlock-btn');
+  const lockBtn = $('lock-btn');
+  const input = $('new-task');
+  const addBtn = $('add-task-btn');
+  const list = $('task-list');
 
-    // Function to load tasks from localStorage
-    const loadTasks = () => {
-        const tasks = JSON.parse(localStorage.getItem('secureTasks')) || [];
-        tasks.forEach(task => addTaskToDOM(task.text, task.completed));
-    };
+  let vault = null;
+  let key = null;
+  let tasks = [];
 
-    // Function to save tasks to localStorage
-    const saveTasks = () => {
-        const tasks = [];
-        document.querySelectorAll('.task-item').forEach(item => {
-            tasks.push({
-                text: item.querySelector('span').textContent.replace(' (Encrypted)', '').trim(), // Clean text
-                completed: item.classList.contains('completed')
-            });
-        });
-        localStorage.setItem('secureTasks', JSON.stringify(tasks));
-    };
+  const say = (msg, bad) => {
+    statusEl.textContent = msg;
+    statusEl.className = bad
+      ? 'vault-status bad' : 'vault-status';
+  };
 
-    // Function to add a task to the DOM
-    const addTaskToDOM = (taskText, isCompleted = false) => {
-        const listItem = document.createElement('li');
-        listItem.classList.add('task-item');
-        if (isCompleted) {
-            listItem.classList.add('completed');
-        }
+  const uid = () => {
+    if (crypto.randomUUID) {
+      return crypto.randomUUID();
+    }
+    return 't' + Date.now() +
+      Math.random().toString(16).slice(2);
+  };
 
-        listItem.innerHTML = `
-            <span>${taskText} (Encrypted)</span>
-            <div class="task-actions">
-                <button class="complete-btn">${isCompleted ? 'Completed' : 'Complete'}</button>
-                <button class="delete-btn">Delete</button>
-            </div>
-        `;
-        taskList.appendChild(listItem);
+  const setOpen = (on) => {
+    input.disabled = !on;
+    addBtn.disabled = !on;
+    input.placeholder = on
+      ? 'Add a new secure task...'
+      : 'Unlock the vault to add tasks';
+    form.hidden = on;
+    lockBtn.hidden = !on;
+  };
 
-        // Add event listeners for new buttons
-        listItem.querySelector('.complete-btn').addEventListener('click', function() {
-            listItem.classList.toggle('completed');
-            this.textContent = listItem.classList.contains('completed') ? 'Completed' : 'Complete';
-            saveTasks(); // Save state change
-        });
-
-        listItem.querySelector('.delete-btn').addEventListener('click', function() {
-            taskList.removeChild(listItem);
-            saveTasks(); // Save state change
-        });
-    };
-
-    // Event listener for Add Task button
-    addTaskBtn.addEventListener('click', () => {
-        const taskText = newTaskInput.value.trim();
-        if (taskText) {
-            addTaskToDOM(taskText);
-            newTaskInput.value = '';
-            saveTasks(); // Save new task
-        }
+  const row = (task) => {
+    const li = document.createElement('li');
+    li.className = 'task-item';
+    if (task.done) {
+      li.classList.add('completed');
+    }
+    const span = document.createElement('span');
+    span.textContent = task.text;
+    const box = document.createElement('div');
+    box.className = 'task-actions';
+    const done = document.createElement('button');
+    done.className = 'complete-btn';
+    done.textContent = task.done
+      ? 'Completed' : 'Complete';
+    done.addEventListener('click', () => {
+      task.done = !task.done;
+      persist();
     });
-
-    // Allow adding tasks with Enter key
-    newTaskInput.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') {
-            addTaskBtn.click();
-        }
+    const del = document.createElement('button');
+    del.className = 'delete-btn';
+    del.textContent = 'Delete';
+    del.addEventListener('click', () => {
+      tasks = tasks.filter((t) => t !== task);
+      persist();
     });
+    box.appendChild(done);
+    box.appendChild(del);
+    li.appendChild(span);
+    li.appendChild(box);
+    return li;
+  };
 
-    // Initial load of tasks when the page loads
-    loadTasks();
-});
+  const render = () => {
+    list.textContent = '';
+    tasks.forEach((t) => list.appendChild(row(t)));
+  };
+
+  const persist = async () => {
+    try {
+      await V.saveTasks(vault, key, tasks);
+      render();
+    } catch (e) {
+      say('Could not save: ' + e.message, true);
+    }
+  };
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const pass = passEl.value;
+    if (!vault) {
+      if (pass.length < 12) {
+        say('Use at least 12 characters.', true);
+        return;
+      }
+      if (pass !== confEl.value) {
+        say('The two passphrases differ.', true);
+        return;
+      }
+    }
+    submitBtn.disabled = true;
+    say('Working...');
+    try {
+      if (!vault) {
+        const made = await V.create(pass);
+        vault = made.vault;
+        key = made.key;
+        tasks = V.readLegacy().map((t) => ({
+          id: uid(),
+          text: String(t.text || '').trim(),
+          done: !!t.completed,
+          at: new Date().toISOString()
+        })).filter((t) => t.text);
+        await V.saveTasks(vault, key, tasks);
+        V.dropLegacy();
+        const n = tasks.length;
+        const word = n === 1 ? ' task' : ' tasks';
+        say('Vault created. ' + n + word +
+          ' encrypted.');
+      } else {
+        key = await V.unlock(vault, pass);
+        tasks = await V.loadTasks(vault, key);
+        say('Vault unlocked.');
+      }
+      passEl.value = '';
+      confEl.value = '';
+      noteEl.textContent =
+        'Vault is open in this tab. ' +
+        'Locking clears the key from memory.';
+      setOpen(true);
+      render();
+    } catch (e) {
+      key = null;
+      const msg = e.message === 'WRONG_PASSPHRASE'
+        ? 'Wrong passphrase.'
+        : 'Could not open the vault: ' + e.message;
+      say(msg, true);
+    }
+    submitBtn.disabled = false;
+  });
+
+  const add = async () => {
+    const text = input.value.trim();
+    if (!text || !key) {
+      return;
+    }
+    tasks.push({
+      id: uid(),
+      text: text,
+      done: false,
+      at: new Date().toISOString()
+    });
+    input.value = '';
+    await persist();
+  };
+
+  addBtn.addEventListener('click', add);
+
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      add();
+    }
+  });
+
+  lockBtn.addEventListener('click', () => {
+    key = null;
+    tasks = [];
+    render();
+    setOpen(false);
+    say('Locked. Tasks stay encrypted on device.');
+    passEl.focus();
+  });
+
+  const boot = () => {
+    if (!V) {
+      say('secure-vault.js did not load.', true);
+      return;
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      say('This browser has no Web Crypto.', true);
+      return;
+    }
+    vault = V.read();
+    setOpen(false);
+    if (vault) {
+      noteEl.textContent =
+        'This browser holds an encrypted vault. ' +
+        'Enter the passphrase to open it.';
+      confEl.hidden = true;
+      submitBtn.textContent = 'Unlock';
+    } else {
+      noteEl.textContent =
+        'No vault yet. Choose a passphrase of 12 ' +
+        'characters or more. No recovery exists, ' +
+        'so save it in a password manager first.';
+      confEl.hidden = false;
+      submitBtn.textContent = 'Create vault';
+    }
+    render();
+  };
+
+  boot();
+}
+
+document.addEventListener('DOMContentLoaded', main);
